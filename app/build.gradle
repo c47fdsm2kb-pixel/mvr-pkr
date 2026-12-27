@@ -16,7 +16,7 @@ android {
 
     signingConfigs {
         appSign {
-            storeFile rootProject.file("release.keystore.p12")
+            storeFile file("release.keystore.p12")
             storePassword "MVR-PKR-2026"
             keyAlias "mvrpkr"
             keyPassword "MVR-PKR-2026"
