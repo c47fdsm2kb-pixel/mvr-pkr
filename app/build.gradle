@@ -1,0 +1,36 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.vorobyev.mvrpkr'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.vorobyev.mvrpkr"
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName "1.0"
+    }
+
+    signingConfigs {
+        appSign {
+            storeFile rootProject.file("release.keystore.p12")
+            storePassword "MVR-PKR-2026"
+            keyAlias "mvrpkr"
+            keyPassword "MVR-PKR-2026"
+            storeType "PKCS12"
+        }
+    }
+
+    buildTypes {
+        debug   { signingConfig signingConfigs.appSign }
+        release { signingConfig signingConfigs.appSign }
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0'
+}

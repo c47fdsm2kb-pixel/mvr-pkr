@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">МВР-ПКР</string>
+    <string name="default_url">PLACEHOLDER_SITEmvr_pkr_pwa.html</string>
+    <string name="asset_statements">[{ \"relation\": [\"delegate_permission/common.handle_all_urls\"], \"target\": {\"namespace\": \"https\", \"site_name\": \"https://SITE-PLACEHOLDER/\"}}]</string>
+</resources>
