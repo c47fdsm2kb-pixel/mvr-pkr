@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1e1e1e">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>МВР-ПКР Web — BLE</title>
+<style>
+html,body{margin:0;padding:0;background:#1e1e1e;color:#e0e0e0;font-family:"Segoe UI",Arial,sans-serif}
+*{box-sizing:border-box}
+#top{display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:#282828;padding:8px 10px;border-bottom:1px solid #3a3a3a}
+#top label{font-weight:bold;font-size:13px}
+button{font-size:13px;font-weight:bold;border:none;border-radius:3px;padding:6px 12px;cursor:pointer;color:#fff}
+button:disabled{background:#383838;color:#757575;cursor:default}
+#btn-start{background:#2e7d32}#btn-start:hover:not(:disabled){background:#1b5e20}
+#btn-stop{background:#c62828}#btn-stop:hover:not(:disabled){background:#8e0000}
+#btn-chan{background:#37474f}
+#btn-fs{background:#455a64}#btn-fs:hover{background:#37474f}#btn-fs.on{background:#1b5e20}
+#btn-connect{background:#0277bd}#btn-connect.on{background:#1b5e20;color:#a5d6a7}
+select,input[type=text]{background:#121212;color:#e0e0e0;border:1px solid #444;border-radius:3px;padding:5px 6px;font-size:13px}
+#saved{background:#2e7d32;color:#fff;font-weight:bold;padding:5px 10px;border-radius:3px;display:none;font-size:13px}
+#status{font-size:12px;color:#9e9e9e}
+#wrap{overflow-x:auto;overflow-y:hidden;background:#000}
+canvas{display:block;cursor:crosshair}
+#panel{background:#161616;border-top:1px solid #3a3a3a;padding:8px 12px;display:none}
+.chrow{display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:3px 0;font-size:13px}
+.chdot{width:14px;height:14px;border-radius:3px;flex:none}
+.chrow label{display:flex;gap:4px;align-items:center;color:#cfcfcf}
+.chrow input[type=checkbox]{accent-color:#4caf50;width:16px;height:16px}
+#nav{display:flex;gap:10px;align-items:center;background:#282828;padding:6px 10px;border-top:1px solid #3a3a3a}
+#timeslider{flex:1;accent-color:#4fc3f7}
+#btn-live{background:#0277bd;font-size:12px;padding:5px 12px}
+#navtime{background:#121212;color:#4fc3f7;font-weight:bold;font-size:13px;font-family:Consolas,"DejaVu Sans Mono",monospace;padding:5px 6px;border:1px solid #3a3a3a;border-radius:3px;min-width:92px;text-align:center}
+#navtime.hist{color:#ffb74d;border-color:#ef6c00}
+#howto{padding:10px 14px;color:#9e9e9e;font-size:13px;line-height:1.5}
+#howto b{color:#cfcfcf}
+</style>
+</head>
+<body>
+<div id="top">
+<button id="btn-start" disabled>▶ Пуск</button>
+<button id="btn-stop" disabled>■ Стоп</button>
+<button id="btn-chan" disabled>☰ Каналы</button>
+<button id="btn-fs" title="Развернуть страницу на весь экран">⛶ Экран</button>
+<label>Опрос:</label>
+<select id="rate"><option value="100" selected>100 мс</option><option value="250">250 мс</option><option value="500">500 мс</option><option value="1000">1000 мс</option></select>
+<label>Автосохранение:</label>
+<select id="autosave"><option value="0" selected>ВЫКЛ</option><option value="1">1 мин</option><option value="2">2 мин</option><option value="3">3 мин</option><option value="5">5 мин</option><option value="10">10 мин</option></select>
+<span id="saved">СОХРАНЕНО</span>
+<span style="flex:1"></span>
+<span id="status">Не подключено</span>
+<button id="btn-connect">Подключить</button>
+</div>
+<div id="wrap"><canvas id="cv"></canvas></div>
+<div id="panel"></div>
+<div id="nav">
+<input id="timeslider" type="range" min="0" max="0" value="0" disabled>
+<button id="btn-live" disabled>В эфир</button>
+<div id="navtime">--:--:--</div>
+</div>
+<div id="howto">
+<b>Как подключиться:</b> запустите прошивку на ESP32, нажмите «Подключить», выберите <b>MVR-PKR-BLE</b>.
+Страницу открывайте в Chrome/Edge по <b>http://localhost</b> (или по HTTPS) — иначе Web Bluetooth заблокирован браузером.
+В iOS (Safari) Web Bluetooth не работает.
+</div>
+<script>
+"use strict";
+(function(){
+const MAX_POINTS=60, ROW_H=36, L_M=15, R_M=95, B_M=14, HIST_MAX=10000, MIN_GLITCH_MS=2, THICK=1.6;
+const SVC_UUID="7a1c2d3e-4f5b-4a7b-8c9d-0e1f2a3b4c5d";
+const CHR_TX="7a1c2d3e-4f5b-4a7b-8c9d-0e1f2a3b4c5e";
+const CHR_RX="7a1c2d3e-4f5b-4a7b-8c9d-0e1f2a3b4c5f";
+
+const cv=document.getElementById("cv"), ctx=cv.getContext("2d");
+const wrap=document.getElementById("wrap"), panel=document.getElementById("panel");
+const btnStart=document.getElementById("btn-start"), btnStop=document.getElementById("btn-stop");
+const btnChan=document.getElementById("btn-chan"), btnConnect=document.getElementById("btn-connect");
+const btnLive=document.getElementById("btn-live"), slider=document.getElementById("timeslider");
+const navTime=document.getElementById("navtime"), statusEl=document.getElementById("status");
+const savedEl=document.getElementById("saved"), rateSel=document.getElementById("rate");
+const autoSel=document.getElementById("autosave");
+
+let chs=[], hist=[], labels=[];
+let winMs=100, running=false, startedOnce=false;
+let frame=0, viewOffset=0, hoverIdx=-1, dirty=true, lastKey="";
+let connected=false;
+let device=null, server=null, txChar=null, rxChar=null;
+let autoMin=0, lastSave=Date.now(), savedUntil=0;
+let recTime=[], recAbs=[], recData=[];
+let lastState=[];
+let startAbs=null;
+
+function chColor(i){return "hsl("+Math.round((i*0.618033988749895%1)*360)+",85%,62%)";}
+function pad2(v){return (v<10?"0":"")+v;}
+function nowStr(d){d=d||new Date();return pad2(d.getHours())+":"+pad2(d.getMinutes())+":"+pad2(d.getSeconds());}
+function fileStamp(){var d=new Date();return d.getFullYear()+"-"+pad2(d.getMonth()+1)+"-"+pad2(d.getDate())+"_"+pad2(d.getHours())+"-"+pad2(d.getMinutes())+"-"+pad2(d.getSeconds());}
+function loadCh(i){try{var s=localStorage.getItem("mvr_ch_"+i);if(s){var o=JSON.parse(s);if(o&&typeof o.name==="string")return o;}}catch(e){}return null;}
+function saveCh(i){try{localStorage.setItem("mvr_ch_"+i,JSON.stringify({name:chs[i].name,vis:chs[i].vis,inv:chs[i].inv,ms:chs[i].ms}));}catch(e){}}
+
+function setupChannels(n){
+  chs=[];hist=[];labels=[];recData=[];
+  for(var i=0;i<n;i++){
+    var d=loadCh(i)||{name:String(i+1),vis:true,inv:false,ms:true};
+    chs.push({name:d.name,vis:d.vis!==false,inv:!!d.inv,ms:d.ms!==false,color:chColor(i)});
+    var h=[];for(var k=0;k<MAX_POINTS;k++)h.push({d:0,w:winMs});
+    hist.push(h);recData.push([]);
+  }
+  for(k=0;k<MAX_POINTS;k++)labels.push("");
+  lastState=new Array(n).fill(0);
+  frame=0;viewOffset=0;startedOnce=false;lastKey="";
+  recTime=[];recAbs=[];
+  rebuildPanel();syncSlider();updateUI();dirty=true;
+}
+
+function resetBuffers(){
+  for(var i=0;i<chs.length;i++){
+    hist[i]=[];for(var k=0;k<MAX_POINTS;k++)hist[i].push({d:0,w:winMs});
+    recData[i]=[];
+  }
+  labels=[];for(k=0;k<MAX_POINTS;k++)labels.push("");
+  recTime=[];recAbs=[];
+  frame=0;viewOffset=0;lastKey="";syncSlider();dirty=true;
+}
+
+function setStatus(t){statusEl.textContent=t;}
+function updateUI(){
+  btnStart.disabled=!chs.length||running;
+  btnStop.disabled=!chs.length||!running;
+  btnChan.disabled=!chs.length;
+  btnLive.disabled=viewOffset<=0;
+  slider.disabled=!(labels.length>MAX_POINTS);
+  if(connected){btnConnect.textContent="Отключить";btnConnect.classList.add("on");}
+  else{btnConnect.textContent="Подключить";btnConnect.classList.remove("on");}
+}
+async function sendRate(){if(rxChar){try{await rxChar.writeValue(new TextEncoder().encode("RATE:"+winMs));}catch(e){}}}
+
+async function connect(){
+  if(connected){disconnect();return;}
+  if(!navigator.bluetooth){setStatus("Web Bluetooth не поддерживается этим браузером");return;}
+  try{
+    setStatus("Выберите устройство...");
+    device=await navigator.bluetooth.requestDevice({filters:[{namePrefix:"MVR-PKR"}],optionalServices:[SVC_UUID]});
+    setStatus("Подключение...");
+    server=await device.gatt.connect();
+    var svc=await server.getPrimaryService(SVC_UUID);
+    txChar=await svc.getCharacteristic(CHR_TX);
+    rxChar=await svc.getCharacteristic(CHR_RX);
+    await txChar.startNotifications();
+    txChar.addEventListener("characteristicvaluechanged",onNotify);
+    device.addEventListener("gattserverdisconnected",onDisconnected);
+    connected=true;setStatus("Подключено: "+(device.name||"устройство"));
+    await sendRate();updateUI();
+  }catch(e){setStatus("Ошибка: "+(e.message||e));}
+}
+function disconnect(){if(server&&server.connected){try{server.disconnect();}catch(e){}}onDisconnected();}
+function onDisconnected(){connected=false;device=null;txChar=null;rxChar=null;setStatus("Не подключено");updateUI();dirty=true;}
+
+function onNotify(ev){
+  var dv=ev.target.value;
+  if(dv.byteLength<2)return;
+  var hdr=dv.getUint8(0);
+  if(hdr===0xCD){
+    var n=dv.getUint8(1);
+    try{
+      var names=new TextDecoder().decode(new Uint8Array(dv.buffer,dv.byteOffset+2,dv.byteLength-2)).split("\n").filter(function(s){return s.length>0;});
+      if(!chs.length)setupChannels(n);
+      names.forEach(function(nm,i){if(i<chs.length&&nm){chs[i].name=nm;saveCh(i);}});
+      rebuildPanel();dirty=true;
+    }catch(e){}
+    return;
+  }
+  if(hdr!==0xAB)return;
+  var nc=dv.getUint8(1);
+  if(!chs.length)setupChannels(nc);
+  var m=Math.min(nc,chs.length);
+  for(var i=0;i<m;i++){
+    var d=dv.getUint16(2+2*i,true);
+    if(d<MIN_GLITCH_MS)d=0;
+    if(d>winMs)d=winMs;
+    lastState[i]=d;
+    if(running)appendSample(i,d);
+  }
+  if(!running){dirty=true;return;}
+  appendTick(Date.now());
+}
+
+function appendSample(i,d){
+  var arr=hist[i];
+  if(arr.length>=HIST_MAX)arr.shift();
+  arr.push({d:d,w:winMs});
+  if(!recData[i])recData[i]=[];
+  recData[i].push(d);
+}
+function appendTick(now){
+  if(startAbs===null)startAbs=now;
+  recTime.push(+( (now-startAbs)/1000 ).toFixed(4));
+  recAbs.push(now);
+  labels.push(nowStr());
+  if(labels.length>HIST_MAX)labels.shift();
+  if(viewOffset>0)viewOffset++;
+  var key=lastState.join(",");
+  if(key!==lastKey){lastKey=key;dirty=true;}
+  frame++;
+  syncSlider();
+}
+
+function sliceArr(arr){
+  if(arr.length<=MAX_POINTS)return arr.slice();
+  var end=Math.max(MAX_POINTS,arr.length-viewOffset);
+  return arr.slice(end-MAX_POINTS,end);
+}
+function invD(d,w){if(d<=0)return w;if(d>=w)return 0;return w-d;}
+function contigMs(arr,gi,invert){
+  if(gi<0||gi>=arr.length)return 0;
+  var d=arr[gi].d;if(invert)d=invD(d,arr[gi].w);
+  if(d<=0)return 0;
+  var tot=d,i=gi-1;
+  while(i>=0){var a=arr[i].d;if(invert)a=invD(a,arr[i].w);if(a<=0)break;tot+=a;i--;}
+  i=gi+1;
+  while(i<arr.length){var b=arr[i].d;if(invert)b=invD(b,arr[i].w);if(b<=0)break;tot+=b;i++;}
+  return tot;
+}
+
+function buildPath(h,plotX,plotW,step,baseY,highY,invert){
+  var p=new Path2D();
+  p.moveTo(plotX,baseY);p.lineTo(plotX+plotW,baseY);
+  if(!h.length)return p;
+  var first=h[0],fd=first.d;
+  if(invert)fd=invD(first.d,first.w);
+  var curY=(fd>0&&fd>=first.w*0.85)?highY:baseY;
+  p=new Path2D();p.moveTo(plotX,curY);
+  var n=h.length;
+  for(var k=0;k<n;k++){
+    var w=h[k].w,d=h[k].d;
+    if(invert)d=invD(d,w);
+    var x0=plotX+k*step,x1=x0+step;
+    if(d<=0){if(curY!==baseY){p.lineTo(x0,baseY);curY=baseY;}p.lineTo(x1,baseY);}
+    else if(d>=w*0.85){if(curY!==highY){p.lineTo(x0,highY);curY=highY;}p.lineTo(x1,highY);}
+    else{
+      var prevFull=false;
+      if(k>0){var pd=h[k-1].d;if(invert)pd=invD(pd,h[k-1].w);prevFull=pd>0&&pd>=h[k-1].w*0.85;}
+      var ratio=Math.max(0,Math.min(1,d/w));
+      var pw=Math.max(2.5,Math.min(step*0.98,step*ratio));
+      if(prevFull){
+        if(curY!==highY)p.lineTo(x0,highY);
+        p.lineTo(x0+pw,highY);p.lineTo(x0+pw,baseY);p.lineTo(x1,baseY);curY=baseY;
+      }else{
+        if(curY!==baseY){p.lineTo(x0,baseY);curY=baseY;}
+        var mg=(step-pw)/2,px0=x0+mg,px1=px0+pw;
+        p.lineTo(px0,baseY);p.lineTo(px0,highY);p.lineTo(px1,highY);p.lineTo(px1,baseY);p.lineTo(x1,baseY);curY=baseY;
+      }
+    }
+  }
+  return p;
+}
+
+function draw(){
+  var dpr=window.devicePixelRatio||1;
+  var cssW=Math.max(920,wrap.clientWidth);
+  var visIdx=[];for(var i=0;i<chs.length;i++)if(chs[i].vis)visIdx.push(i);
+  var rows=Math.max(1,visIdx.length);
+  var cssH=Math.max(120,rows*ROW_H+B_M+10);
+  if(cv.style.width!==cssW+"px"||cv.style.height!==cssH+"px"){cv.style.width=cssW+"px";cv.style.height=cssH+"px";}
+  cv.width=Math.round(cssW*dpr);cv.height=Math.round(cssH*dpr);
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.fillStyle="#000";ctx.fillRect(0,0,cssW,cssH);
+  ctx.fillStyle="#161616";ctx.fillRect(cssW-R_M,0,R_M,cssH);
+  if(!chs.length){
+    ctx.fillStyle="#e0e0e0";ctx.font="bold 15px 'Segoe UI',Arial";
+    ctx.textAlign="center";ctx.textBaseline="middle";
+    ctx.fillText("Подключитесь к устройству MVR-PKR-BLE по Bluetooth",(cssW-R_M)/2,cssH/2);
+    return;
+  }
+  var plotX=L_M,plotW=cssW-L_M-R_M,plotRight=plotX+plotW,plotH=cssH-B_M;
+  var step=plotW/MAX_POINTS;
+  var vTimes=sliceArr(labels);
+  var totalLen=labels.length;
+  var winStart=Math.max(0,totalLen-viewOffset-vTimes.length);
+  var effFrame=Math.max(0,frame-viewOffset);
+  var offMod=((MAX_POINTS-1-effFrame)%8+8)%8;
+  ctx.strokeStyle="#333333";ctx.lineWidth=1;ctx.beginPath();
+  for(var idx=0;idx<MAX_POINTS;idx++){
+    if(idx%8===offMod){var gx=Math.round(plotX+(idx+0.5)*step);ctx.moveTo(gx,5);ctx.lineTo(gx,plotH);}
+  }
+  ctx.stroke();
+  ctx.font="bold 13px 'Segoe UI',Arial";ctx.textAlign="left";ctx.textBaseline="middle";
+  visIdx.forEach(function(chIdx,pos){
+    var baseY=Math.round((pos+1)*ROW_H-ROW_H*0.16+5);
+    ctx.strokeStyle="#2f2f2f";ctx.setLineDash([2,3]);
+    ctx.beginPath();ctx.moveTo(plotX,baseY);ctx.lineTo(plotRight,baseY);ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle=chs[chIdx].color;
+    ctx.fillText(chs[chIdx].name+(chs[chIdx].inv?" (инв.)":""),plotRight+10,(pos+1)*ROW_H-ROW_H/2+5);
+  });
+  ctx.strokeStyle="#4a4a4a";ctx.lineWidth=1;ctx.beginPath();
+  ctx.moveTo(plotRight+0.5,0);ctx.lineTo(plotRight+0.5,plotH);
+  ctx.moveTo(plotX,plotH+0.5);ctx.lineTo(cssW,plotH+0.5);ctx.stroke();
+  ctx.lineJoin="miter";ctx.lineCap="butt";
+  visIdx.forEach(function(chIdx,pos){
+    var baseY=(pos+1)*ROW_H-ROW_H*0.16+5,highY=baseY-ROW_H*0.68;
+    var h=sliceArr(hist[chIdx]);
+    ctx.strokeStyle=chs[chIdx].color;ctx.lineWidth=THICK;
+    ctx.stroke(buildPath(h,plotX,plotW,step,baseY,highY,chs[chIdx].inv));
+  });
+  if(viewOffset>0){
+    ctx.fillStyle="#ef6c00";ctx.fillRect(plotX+6,6,175,20);
+    ctx.fillStyle="#ffffff";ctx.font="bold 11px 'Segoe UI',Arial";
+    ctx.textAlign="center";ctx.textBaseline="middle";
+    ctx.fillText("ИСТОРИЯ (-"+viewOffset+" отсч.)",plotX+93,16);
+  }
+  if(hoverIdx>=0&&hoverIdx<vTimes.length){
+    var cx=Math.round(plotX+(hoverIdx+0.5)*step);
+    ctx.strokeStyle="#ffeb3b";ctx.setLineDash([4,3]);
+    ctx.beginPath();ctx.moveTo(cx,5);ctx.lineTo(cx,plotH);ctx.stroke();ctx.setLineDash([]);
+    var t=vTimes[hoverIdx]||"--:--:--";
+    var bw=66,bh=20,bx=Math.max(plotX,Math.min(plotRight-bw,cx-bw/2));
+    ctx.fillStyle="#ffeb3b";ctx.fillRect(bx,4,bw,bh);
+    ctx.fillStyle="#121212";ctx.font="bold 12px 'Segoe UI',Arial";
+    ctx.textAlign="center";ctx.textBaseline="middle";
+    ctx.fillText(t,bx+bw/2,4+bh/2);
+    ctx.font="bold 11px 'Segoe UI',Arial";
+    visIdx.forEach(function(chIdx,pos){
+      if(!chs[chIdx].ms)return;
+      var tot=contigMs(hist[chIdx],winStart+hoverIdx,chs[chIdx].inv);
+      if(tot>0){
+        var txt=Math.round(tot)+" мс";
+        var tw=Math.max(46,txt.length*7+10),th=18;
+        var tx=cx+6;if(tx+tw>plotRight)tx=cx-tw-6;
+        var ty=Math.round(pos*ROW_H+10);
+        ctx.fillStyle="#22252a";ctx.fillRect(tx,ty,tw,th);
+        ctx.strokeStyle=chs[chIdx].color;ctx.lineWidth=1;ctx.strokeRect(tx,ty,tw,th);
+        ctx.fillStyle=chs[chIdx].color;
+        ctx.fillText(txt,tx+tw/2,ty+th/2);
+      }
+    });
+  }
+}
+
+function loop(){if(dirty){dirty=false;draw();}requestAnimationFrame(loop);}
+requestAnimationFrame(loop);
+window.addEventListener("resize",function(){dirty=true;});
+
+// ===== Полноэкранный режим =====
+const btnFs=document.getElementById("btn-fs");
+function fsActive(){
+  return !!(document.fullscreenElement||document.webkitFullscreenElement||document.mozFullScreenElement);
+}
+function fsToggle(){
+  try{
+    if(fsActive()){
+      if(document.exitFullscreen)document.exitFullscreen();
+      else if(document.webkitExitFullscreen)document.webkitExitFullscreen();
+      else if(document.mozCancelFullScreen)document.mozCancelFullScreen();
+    }else{
+      var el=document.documentElement;
+      if(el.requestFullscreen)el.requestFullscreen();
+      else if(el.webkitRequestFullscreen)el.webkitRequestFullscreen();
+      else if(el.mozRequestFullScreen)el.mozRequestFullScreen();
+    }
+  }catch(e){console.warn("fullscreen:",e);}
+}
+btnFs.addEventListener("click",fsToggle);
+function fsChanged(){
+  var on=fsActive();
+  btnFs.textContent=on?"⛶ Свернуть":"⛶ Экран";
+  if(on)btnFs.classList.add("on");else btnFs.classList.remove("on");
+  // перерисовать график под новый размер после анимации перехода
+  dirty=true;
+  setTimeout(function(){dirty=true;},60);
+  setTimeout(function(){dirty=true;},450);
+}
+document.addEventListener("fullscreenchange",fsChanged);
+document.addEventListener("webkitfullscreenchange",fsChanged);
+document.addEventListener("mozfullscreenchange",fsChanged);
+
+cv.addEventListener("mousemove",function(e){
+  if(!chs.length)return;
+  var plotW=cv.clientWidth-L_M-R_M;
+  if(plotW<=0)return;
+  var rel=e.offsetX-L_M;
+  if(rel>=0&&rel<=plotW){
+    var idx=Math.max(0,Math.min(MAX_POINTS-1,Math.floor(rel/(plotW/MAX_POINTS))));
+    if(idx!==hoverIdx){hoverIdx=idx;dirty=true;}
+  }else if(hoverIdx!==-1){hoverIdx=-1;dirty=true;}
+});
+cv.addEventListener("mouseleave",function(){if(hoverIdx!==-1){hoverIdx=-1;dirty=true;}});
+cv.addEventListener("dblclick",function(){if(chs.length)togglePanel();});
+wrap.addEventListener("wheel",function(e){if(!chs.length)return;e.preventDefault();scrollBy(e.deltaY>0?5:-5);},{passive:false});
+
+function syncSlider(){
+  var maxOff=Math.max(0,labels.length-MAX_POINTS);
+  slider.max=maxOff;slider.value=Math.max(0,maxOff-viewOffset);
+  updateUI();updateNavTime();
+}
+function scrollBy(d){
+  if(!chs.length)return;
+  var maxOff=Math.max(0,labels.length-MAX_POINTS);
+  viewOffset=Math.max(0,Math.min(maxOff,viewOffset+d));
+  syncSlider();dirty=true;
+}
+slider.addEventListener("input",function(){
+  viewOffset=Math.max(0,Number(slider.max)-Number(slider.value));
+  updateNavTime();dirty=true;
+});
+btnLive.addEventListener("click",function(){viewOffset=0;syncSlider();dirty=true;});
+window.addEventListener("keydown",function(e){
+  if(e.key==="ArrowLeft"){scrollBy(5);e.preventDefault();}
+  else if(e.key==="ArrowRight"){scrollBy(-5);e.preventDefault();}
+});
+function updateNavTime(){
+  var t="--:--:--";
+  if(labels.length){
+    var end=Math.min(labels.length,Math.max(MAX_POINTS,labels.length-viewOffset));
+    t=labels[end-1]||t;
+  }
+  if(navTime.textContent!==t)navTime.textContent=t;
+  var isH=viewOffset>0;
+  navTime.classList.toggle("hist",isH);
+  navTime.title=isH?("Время правого края истории (сдвиг -"+viewOffset+" отсч.)"):"Время последнего отсчёта (живой эфир)";
+}
+
+btnChan.addEventListener("click",function(){panel.style.display=panel.style.display==="block"?"none":"block";});
+function togglePanel(){panel.style.display=panel.style.display==="block"?"none":"block";}
+function rebuildPanel(){
+  panel.innerHTML="";
+  chs.forEach(function(c,i){
+    var row=document.createElement("div");row.className="chrow";
+    var dot=document.createElement("span");dot.className="chdot";dot.style.background=c.color;
+    var nm=document.createElement("input");nm.type="text";nm.value=c.name;nm.style.width="110px";
+    nm.addEventListener("input",function(){c.name=nm.value;saveCh(i);dirty=true;});
+    row.appendChild(dot);row.appendChild(nm);
+    [["vis","Вкл"],["inv","Инв"],["ms","мс"]].forEach(function(pair){
+      var lab=document.createElement("label");
+      var cb=document.createElement("input");cb.type="checkbox";cb.checked=c[pair[0]];
+      cb.addEventListener("change",function(){c[pair[0]]=cb.checked;saveCh(i);dirty=true;});
+      lab.appendChild(cb);lab.appendChild(document.createTextNode(pair[1]));
+      row.appendChild(lab);
+    });
+    panel.appendChild(row);
+  });
+}
+
+btnStart.addEventListener("click",function(){
+  if(!chs.length||running)return;
+  if(startedOnce)resetBuffers();
+  startedOnce=true;running=true;
+  viewOffset=0;startAbs=null;
+  lastSave=Date.now();
+  syncSlider();updateUI();dirty=true;
+});
+btnStop.addEventListener("click",function(){if(running){running=false;updateUI();dirty=true;}});
+rateSel.addEventListener("change",function(){winMs=Number(rateSel.value);sendRate();dirty=true;});
+autoSel.addEventListener("change",function(){autoMin=Number(autoSel.value);lastSave=Date.now();});
+btnConnect.addEventListener("click",connect);
+
+setInterval(function(){
+  var now=Date.now();
+  if(autoMin>0&&running&&now-lastSave>=autoMin*60000)saveData(true);
+},1000);
+
+function saveData(isAuto){
+  if(!chs.length)return;
+  lastSave=Date.now();
+  var nowTs=Date.now();
+  var timeToSave,absToSave,dataToSave;
+  if(!recTime.length){
+    if(isAuto)return;
+    timeToSave=[0.0];absToSave=[nowTs];
+    dataToSave=chs.map(function(c,i){return [lastState[i]||0];});
+  }else{timeToSave=recTime;absToSave=recAbs;dataToSave=recData;}
+  var names={},inv={};
+  chs.forEach(function(c,i){names[String(i)]=c.name;inv[String(i)]=!!c.inv;});
+  var payload={time_history:timeToSave,data_history:dataToSave,abs_time_history:absToSave,
+    channel_names:names,inverted_channels:inv,markers:[],unit:"ms"};
+  var fname="SAVE_"+(isAuto?"auto":"manual")+"_"+fileStamp()+".json";
+  try{
+    var blob=new Blob([JSON.stringify(payload)],{type:"application/json"});
+    var a=document.createElement("a");
+    a.href=URL.createObjectURL(blob);a.download=fname;document.body.appendChild(a);a.click();
+    setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},500);
+    recTime=[];recAbs=[];recData=chs.map(function(){return [];});
+    savedEl.textContent="СОХРАНЕНО: "+fname;
+    savedEl.style.display="inline-block";savedUntil=nowTs+3000;
+  }catch(e){if(!isAuto)alert("Ошибка сохранения: "+e);}
+}
+setInterval(function(){savedEl.style.display=Date.now()<savedUntil?"inline-block":"none";},300);
+
+setStatus("Не подключено. Запустите прошивку на ESP32 и нажмите «Подключить»");
+})();
+</script>
+<script>
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").catch(function(){});
+}
+</script>
+</body>
+</html>

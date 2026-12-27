@@ -1,0 +1,25 @@
+{
+  "name": "МВР-ПКР Web BLE",
+  "short_name": "МВР-ПКР",
+  "description": "Многоканальный визуализатор регистратор переключения контактов реле (BLE)",
+  "start_url": "./mvr_pkr_pwa.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#1e1e1e",
+  "theme_color": "#1e1e1e",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
