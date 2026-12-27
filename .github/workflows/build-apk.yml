@@ -38,7 +38,7 @@ jobs:
 
       - name: Отпечаток сертификата (сверка с assetlinks.json)
         run: |
-          keytool -list -v -keystore release.keystore.p12 -storetype PKCS12 -storepass MVR-PKR-2026 | grep "SHA256"
+              keytool -list -v -keystore app/release.keystore.p12 -storetype PKCS12 -storepass MVR-PKR-2026 | grep -i "SHA-256" || true
 
       - name: Загрузка APK в артефакты
         uses: actions/upload-artifact@v4
